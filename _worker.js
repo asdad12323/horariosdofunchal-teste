@@ -154,7 +154,7 @@ export default {
         if (!r.ok) return new Response('tile ' + r.status, { status: 502 });
         return new Response(r.body, { headers: { 'content-type': 'image/png', 'cache-control': 'public, max-age=86400' } });
       }
-      if (u.pathname === '/api/lines') return J((await lines()).map(x => ({ id: x.line_short_name, num: x.numero_novo, name: x.nome, color: '#' + x.route_color })));
+      if (u.pathname === '/api/lines') return J((await lines()).map(x => ({ id: x.line_short_name, num: x.numero_novo, name: x.nome, color: '#' + x.route_color, pdf: x.route_url })));
       if (u.pathname === '/api/line') return J(await lineData(q.line));
       if (u.pathname === '/api/vehicles') return J(await vehicles((q.lines || '').split(',').filter(Boolean)));
       if (u.pathname === '/api/stop') return J(await stopInfo(q.id));

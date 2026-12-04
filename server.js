@@ -159,7 +159,7 @@ http.createServer(async (req, res) => {
   try {
     const m = u.pathname.match(/^\/tiles\/(\d+)\/(\d+)\/(\d+)\.png$/);
     if (m) { const b = await tile(m[1], m[2], m[3]); res.writeHead(200, { 'content-type': 'image/png', 'cache-control': 'public, max-age=86400' }); return res.end(b); }
-    if (u.pathname === '/api/lines') return send(200, (await lines()).map(x => ({ id: x.line_short_name, num: x.numero_novo, name: x.nome, color: '#' + x.route_color })));
+    if (u.pathname === '/api/lines') return send(200, (await lines()).map(x => ({ id: x.line_short_name, num: x.numero_novo, name: x.nome, color: '#' + x.route_color, pdf: x.route_url })));
     if (u.pathname === '/api/line') return send(200, await lineData(q.line));
     if (u.pathname === '/api/vehicles') return send(200, await vehicles((q.lines || '').split(',').filter(Boolean)));
     if (u.pathname === '/api/stop') return send(200, await stopInfo(q.id));
