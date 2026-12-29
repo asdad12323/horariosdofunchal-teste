@@ -1,0 +1,29 @@
+# Coloca este ficheiro no GitHub em:  .github/workflows/descompactar.yml   (só uma vez)
+# Depois, sempre que carregares um .zip para a raiz do repositório, ele é descompactado
+# automaticamente, o .zip é apagado e fica tudo em commit.
+name: Descompactar zip
+on:
+  push:
+    paths: ['*.zip']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  unzip:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Descompactar
+        run: |
+          shopt -s nullglob
+          for z in *.zip; do
+            echo "A descompactar $z"
+            unzip -o -q "$z" -x '.github/*' -d . && rm -f -- "$z"
+          done
+      - name: Guardar alterações
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git diff --cached --quiet && echo "Nada para guardar" || git commit -m "Descompactar zip"
+          git push
