@@ -119,6 +119,12 @@ td .m{color:var(--mute)}
   </div>
 
   <div class="tools">
+    <button type="button" class="chip" id="vbus" aria-pressed="true">Autocarros</button>
+    <button type="button" class="chip" id="vlin" aria-pressed="false">Todas as linhas</button>
+  </div>
+  <div class="tw" id="lw" hidden><table><thead><tr><th>Linha</th><th>Estado</th><th>Último sinal</th><th>Partida anterior</th><th>Próxima partida</th></tr></thead><tbody id="lrows"></tbody></table></div>
+
+  <div class="tools" id="btools">
     <input id="q" type="search" placeholder="Procurar linha, destino ou nº do autocarro" aria-label="Procurar">
     <button type="button" class="chip" data-f="all" aria-pressed="true">Todos<b id="n-all">0</b></button>
     <button type="button" class="chip" data-f="ok" aria-pressed="false">Sinal ativo<b id="n-ok">0</b></button>
@@ -126,7 +132,7 @@ td .m{color:var(--mute)}
     <button type="button" class="btn" id="csv">Exportar CSV</button>
   </div>
 
-  <div class="tw">
+  <div class="tw" id="bw">
     <table>
       <thead><tr><th>Linha</th><th>Sentido</th><th>Destino</th><th>Autocarro</th><th>Saída prevista</th><th>Saída real</th><th>Desvio</th><th>Último sinal</th><th>Há</th><th>Estado</th><th>Posição</th></tr></thead>
       <tbody id="rows"></tbody>
@@ -134,7 +140,7 @@ td .m{color:var(--mute)}
     <div class="empty" id="none" hidden>Nenhum autocarro para mostrar.</div>
   </div>
 
-  <p class="foot"><b>Como ler:</b> «Último sinal» é a última vez que o servidor viu o autocarro com GPS na API do Horários do Funchal; o painel pede os dados de 1 em 1 s, mas o servidor só volta a perguntar à API do HF a cada linha de ~20 em ~20 s (para não a sobrecarregar). Perde-se se o servidor reiniciar. <b>Sinal ativo</b> = visto há menos de 60 s · <b>Parado</b> = com sinal mas sem se mexer há mais de 5 min · <b>Sinal fraco</b> = 1 a 3 min sem sinal · <b>Perdido</b> = mais de 3 min · <b>Sem sinal</b> = devia estar a circular pelo horário (GTFS) e nunca apareceu.</p>
+  <p class="foot"><b>Como ler:</b> «Último sinal» é a última vez que o servidor viu o autocarro com GPS na API do Horários do Funchal; o painel pede os dados de 5 em 5 s, mas o servidor só volta a perguntar à API do HF a cada linha periodicamente (para não a sobrecarregar). O separador «Todas as linhas» guarda o último sinal mesmo depois de reiniciar. <b>Sinal ativo</b> = visto há menos de 60 s · <b>Parado</b> = com sinal mas sem se mexer há mais de 5 min · <b>Sinal fraco</b> = 1 a 3 min sem sinal · <b>Perdido</b> = mais de 3 min · <b>Sem sinal</b> = devia estar a circular pelo horário (GTFS) e nunca apareceu.</p>
 </main>
 </div>
 
@@ -158,15 +164,21 @@ function enter(){var v=$('#tok').value.trim();if(!v)return;tok=v;$('#lerr').text
   load().then(function(ok){if(ok){try{sessionStorage.setItem(KEY,tok)}catch(e){}$('#tok').value=''}})}
 
 var DIRL={0:'Ida',1:'Volta'};
+var view='bus',LS={ok:['ok','Com sinal'],'sem-sinal':['sem-sinal','Sem sinal'],'a-partir':['parado','A partir'],espera:['terminou','À espera da próxima'],fim:['terminou','Terminou por hoje'],'sem-gps':['terminou','Só horário (sem GPS)']};
+function when(x){if(!x)return '—';var d=x.day===0?'':x.day===-1?'ontem ':x.day===1?'amanhã ':(x.day>0?'daqui a ':'há ')+Math.abs(x.day)+' dias ';return d+'<b>'+esc(x.time)+'</b> → '+esc(x.headsign)+' <span class="m">(chega '+esc(x.arrive)+')</span>'}
+function loadLines(){if(view!=='lin')return;api('/api/admin/lines').then(function(d){$('#lrows').innerHTML=d.lines.map(function(l){var s=LS[l.status],u=l.last;
+  return '<tr><td><b>'+esc(l.short)+'</b></td><td><span class="tag t-'+s[0]+'">'+s[1]+'</span></td><td>'+(u?esc(u.at)+' <span class="m">· há '+ago(u.age)+' · nº '+esc(u.vehicle)+' → '+esc(u.headsign)+'</span>':'<span class="m">'+(l.op==='hf'?'ainda não registado':'—')+'</span>')+'</td><td>'+when(l.prev)+'</td><td>'+when(l.next)+'</td></tr>'}).join('')}).catch(function(e){$('#lrows').innerHTML='<tr><td colspan="5">'+esc(e.message)+'</td></tr>'})}
+function setView(v){view=v;$('#vbus').setAttribute('aria-pressed',v==='bus');$('#vlin').setAttribute('aria-pressed',v==='lin');$('#bw').hidden=$('#btools').hidden=v!=='bus';$('#lw').hidden=v!=='lin';loadLines()}
+$('#vbus').onclick=function(){setView('bus')};$('#vlin').onclick=function(){setView('lin')};
 function load(){if(busy)return Promise.resolve(true);busy=true;var t0=Date.now();
-  return api('/api/admin/monitor').then(function(d){data=d;$('#login').hidden=true;$('#app').hidden=false;render();busy=false;sched(Math.max(0,1000-(Date.now()-t0)));return true})
+  return api('/api/admin/monitor').then(function(d){data=d;$('#login').hidden=true;$('#app').hidden=false;render();loadLines();busy=false;sched(Math.max(0,5000-(Date.now()-t0)));return true})
   .catch(function(e){busy=false;if(e.status===401||e.status===403||e.status===429){showLogin(e.message);return false}
     $('#upd').innerHTML='<i class="live off"></i>Sem ligação ao servidor · a tentar de novo…';sched(3000);return false})}
 function sched(ms){clearTimeout(timer);timer=setTimeout(function(){if(!tok)return;if(document.hidden){sched(1500);return}load()},ms)}
 
 function problem(r){return r.status==='perdido'||r.status==='sem-sinal'||r.status==='fraco'||r.status==='parado'}
 function render(){var d=data,s=d.summary;
-  $('#upd').innerHTML='<i class="live"></i>Atualizado às '+esc(d.at)+' · de 1 em 1 s';
+  $('#upd').innerHTML='<i class="live"></i>Atualizado às '+esc(d.at)+' · de 5 em 5 s';
   var m=d.maintenance;$('#mtt').textContent=m.on?'Site em manutenção':'Site online';$('#mtt').style.color=m.on?'var(--bad)':'var(--ok)';
   $('#mts').textContent=m.on?('Desde '+new Date(m.since).toLocaleString('pt-PT')+' · os visitantes veem a página de manutenção'):'Ativa para mostrar a página de manutenção a todos os visitantes';
   var sw=$('#mtsw');sw.setAttribute('aria-checked',m.on);sw.disabled=!m.persist&&!m.on;
@@ -214,7 +226,7 @@ $('#enter').addEventListener('click',enter);$('#tok').addEventListener('keydown'
 $('#out').addEventListener('click',logout);$('#reload').addEventListener('click',function(){busy=false;load()});
 $('#mtsw').addEventListener('click',toggleMaint);$('#csv').addEventListener('click',csv);
 $('#q').addEventListener('input',function(){data&&drawRows()});
-document.querySelectorAll('.chip').forEach(function(b){b.addEventListener('click',function(){filter=b.dataset.f;document.querySelectorAll('.chip').forEach(function(x){x.setAttribute('aria-pressed',x===b)});data&&drawRows()})});
+document.querySelectorAll('.chip[data-f]').forEach(function(b){b.addEventListener('click',function(){filter=b.dataset.f;document.querySelectorAll('.chip[data-f]').forEach(function(x){x.setAttribute('aria-pressed',x===b)});data&&drawRows()})});
 $('#theme').addEventListener('click',function(){var dark=root.dataset.theme?root.dataset.theme==='dark':matchMedia('(prefers-color-scheme: dark)').matches,n=dark?'light':'dark';root.dataset.theme=n;try{localStorage.setItem('tema',n)}catch(e){}});
 document.addEventListener('visibilitychange',function(){if(!document.hidden&&tok&&!busy){clearTimeout(timer);load()}});
 if(tok)load().then(function(ok){if(!ok&&$('#app').hidden&&$('#login').hidden)showLogin('')});else showLogin('');
