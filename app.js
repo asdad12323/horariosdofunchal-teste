@@ -139,17 +139,28 @@ $('#pdone').onclick=()=>{const ch=[...tmp].sort().join()!==[...sel].sort().join(
 async function draw(){const my=draw.n=(draw.n||0)+1,ids=[...sel],color=Object.fromEntries(lines.map(l=>[l.id,l.color]));
   const res=await Promise.all(ids.map(id=>j('/api/line?line='+encodeURIComponent(id)).catch(e=>(status(e.message,1),null))));
   if(my!==draw.n)return;
-  G.shapes.clearLayers();G.stops.clearLayers();stopMarks=[];routes=[];const seen=new Set(),bounds=[];
-  res.forEach((d,k)=>{if(!d)return;const c=color[ids[k]]||'#8CC641';
-    d.patterns.forEach((p,i)=>{
-      if(p.shape.length>1)addRoute(p.shape);if(p.shape.length){L.polyline(p.shape,{color:c,weight:5,opacity:.8,dashArray:i%2?'8 6':null,smoothFactor:2,lineCap:'round'}).addTo(G.shapes);bounds.push(...p.shape)}
-      p.stops.forEach(s=>{if(seen.has(s.id))return;seen.add(s.id);
-        const m=L.circleMarker([s.lat,s.lon],{radius:5.5,weight:3,color:c,fillColor:'#fff',fillOpacity:1}).addTo(G.stops);
-        m.s=s;m.st=!!d.sched;m.bindPopup('',{maxWidth:Math.min(320,innerWidth-50),autoPanPaddingTopLeft:[20,110],autoPanPaddingBottomRight:[20,desk.matches?20:170]}).on('popupopen',()=>stopPopup(m));stopMarks.push(m)})})});
-  labels();if(bounds.length&&!fitted&&!myPos){map.fitBounds(bounds,{...pads(),maxZoom:15});fitted=true}}
+  routes=[];const bounds=[];ldata={};
+  res.forEach((d,k)=>{if(!d)return;ldata[ids[k]]=d;d.patterns.forEach(p=>{if(p.shape.length>1){addRoute(p.shape);bounds.push(...p.shape)}})});
+  showRoute();if(bounds.length&&!fitted&&!myPos){map.fitBounds(bounds,{...pads(),maxZoom:15});fitted=true}}
+let ldata={},shown='';
+const selId=v=>[...sel].find(id=>{const l=lineOf(id);return l&&(sh(l)===v.short||l.id===v.short||norm(l.num)===norm(v.line))});
+function clearRoute(){shown='';G.shapes.clearLayers();G.stops.clearLayers();stopMarks=[]}
+// desenha só o percurso (e sentido) do autocarro aberto, na cor da linha
+function showRoute(){const m=bdKey&&busMarks.get(bdKey),v=m&&m.v,id=v&&selId(v),d=id&&ldata[id];if(!d)return clearRoute();
+  const nums=Array.isArray(bdTl)?bdTl.map(s=>String(s[0])):null;
+  const score=p=>{let n=p.headsign===v.headsign?1:0;if(nums){const q=p.stops.map(s=>String(s.num));n+=q.filter(x=>nums.includes(x)).length-Math.abs(q.length-nums.length)+(q[0]===nums[0]?50:0)+(q[q.length-1]===nums[nums.length-1]?50:0)}return n};
+  const p=[...d.patterns].sort((a,b)=>score(b)-score(a))[0];if(!p)return clearRoute();
+  if(shown===p.id&&stopMarks.length)return;clearRoute();shown=p.id;const c=v.color;
+  if(p.shape.length>1){L.polyline(p.shape,{color:c,weight:5,opacity:.85,smoothFactor:1.5,lineCap:'round'}).addTo(G.shapes);
+    let acc=300;for(let i=1;i<p.shape.length;i++){const a=p.shape[i-1],b=p.shape[i];acc+=map.distance(a,b);if(acc<600)continue;acc=0;
+      const deg=Math.atan2(-(b[0]-a[0]),(b[1]-a[1])*Math.cos(a[0]*Math.PI/180))*180/Math.PI;
+      L.marker(b,{interactive:false,keyboard:false,icon:L.divIcon({className:'',iconSize:[14,14],html:`<svg viewBox="0 0 14 14" width="14" height="14" style="transform:rotate(${deg}deg)"><path d="M4 2l6 5-6 5" fill="none" stroke="#111" stroke-width="4"/><path d="M4 2l6 5-6 5" fill="none" stroke="#fff" stroke-width="2"/></svg>`})}).addTo(G.shapes)}}
+  p.stops.forEach(s=>{const mk=L.circleMarker([s.lat,s.lon],{radius:6,weight:2.5,color:'#111',fillColor:'#fff',fillOpacity:1}).addTo(G.stops);
+    mk.s=s;mk.st=!!d.sched;mk.bindPopup('',{maxWidth:Math.min(320,innerWidth-50),autoPanPaddingTopLeft:[20,110],autoPanPaddingBottomRight:[20,desk.matches?20:170]}).on('popupopen',()=>stopPopup(mk));stopMarks.push(mk)});
+  labels()}
 // etiquetas: só as paragens visíveis e só com zoom alto (mais leve); nos outros casos aparecem ao passar o rato / tocar
 function labels(){const z=map.getZoom();
-  if(z<(sel.size>3?14:12)){map.hasLayer(G.stops)&&map.removeLayer(G.stops);return}
+  if(z<12){map.hasLayer(G.stops)&&map.removeLayer(G.stops);return}
   map.hasLayer(G.stops)||G.stops.addTo(map);
   const b=map.getBounds().pad(.1),big=z>=16;let n=0;
   stopMarks.forEach(m=>{const perm=big&&n<100&&b.contains(m.getLatLng()),st=perm?2:1;if(perm)n++;
@@ -225,38 +236,47 @@ function drawBuses(vs){vehicles=vs;const keep=new Set(),sc=$('#list').scrollTop;
   const nl=vs.filter(v=>!v.sched).length,ns=vs.length-nl;$('#shc').textContent=vs.length;$('#shs').textContent=vs.length?[nl?nl+' ao vivo':'',ns?ns+' pelo horário':''].filter(Boolean).join(' · '):'';
   const ord=myPos?[...vs].sort((a,b)=>dist(a)-dist(b)):vs;
   $('#list').innerHTML=vs.length?ord.map(v=>{const[dt,c]=dly(v.delay);if(v.sched)return`<div class="card sc" tabindex="0" role="button" data-k="${esc(v.vehicle+'|'+v.line)}" style="--c:${v.color};--f:${fg(v.color)}"><span class="badge">${esc(v.short)}</span><div class="mid"><b>${esc(v.headsign)}</b><span class="sub">Próxima: ${esc(v.next.name)}${myPos?' · '+fd(dist(v)):''}</span></div><div class="eta"><b class="num">${eta(v.next.eta)}</b><span class="tg s">horário</span></div></div>`;
-  return`<div class="card" tabindex="0" role="button" data-k="${esc(v.vehicle+'|'+v.line)}" style="--c:${v.color};--f:${fg(v.color)}"><span class="badge">${esc(v.short)}</span><div class="mid"><b>${esc(v.headsign)}</b><span class="sub"><span class="tg l">ao vivo</span> ${v.speed==null?'':v.speed+' km/h · '}<span class="${c}">${dt}</span>${myPos?' · '+fd(dist(v)):''}</span></div><div class="eta"><b class="num">${v.ref?eta(v.ref.eta):''}</b><span class="sub">${v.ref?'a '+esc(v.ref.num):''}</span></div></div>`}).join(''):'<div class="empty">Nenhum autocarro a circular agora nas linhas escolhidas.<br><span class="sub">Toca numa paragem no mapa para ver as próximas passagens.</span></div>';
+  return`<div class="card" tabindex="0" role="button" data-k="${esc(v.vehicle+'|'+v.line)}" style="--c:${v.color};--f:${fg(v.color)}"><span class="badge">${esc(v.short)}</span><div class="mid"><b>${esc(v.headsign)}</b><span class="sub"><span class="tg l">ao vivo</span> ${v.speed==null?'':v.speed+' km/h · '}<span class="${c}">${dt}</span>${myPos?' · '+fd(dist(v)):''}</span></div><div class="eta"><b class="num">${v.ref?eta(v.ref.eta):''}</b><span class="sub">${v.ref?'a '+esc(v.ref.num):''}</span></div></div>`}).join(''):'<div class="empty">Nenhum autocarro a circular agora nas linhas escolhidas.<br><span class="sub">O percurso aparece quando tocas num autocarro.</span></div>';
   $('#list').scrollTop=sc;if(fitAfter&&vs.length){fitAfter=false;centerMe()}}
 function goBus(k){const m=busMarks.get(k);if(!m)return;if(!desk.matches)snapTo(0);map.flyTo(m.getLatLng(),Math.max(map.getZoom(),15));openBd(k)}
 // ---------------------------------------------------------------- painel do autocarro (detalhe + paragens)
-const bd=$('#bd');let bdKey=null,bdTl=null,bdPast=false,bdFollow=false;
+const bd=$('#bd');let bdKey=null,bdTl=null,bdPast=false,bdFollow=false,bdPunct=null,bdWhy=false;
 const favs=()=>store('fav')||[],favId=v=>v.short+'|'+v.line;
 const hsec=t=>t==null?'—':pad(Math.floor(t/3600)%24)+':'+pad(Math.floor(t%3600/60));
 const BUSI='<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="5" y="3.5" width="14" height="13" rx="3"/><path d="M5 11h14M8 19.5v-3M16 19.5v-3"/></svg>';
 function bdStatus(v){if(v.sched)return'Posição estimada pelo horário';const d=v.delay;if(d==null)return'Em circulação';const m=Math.round(Math.abs(d)/60);return m<2?'Pontual':d>0?'Atrasado '+m+' min':'Adiantado '+m+' min'}
+function punctHtml(v){if(v.sched)return`<p class="sub">${esc(bdStatus(v))}</p>`;
+  const s=bdStatus(v),late=s.startsWith('Atrasado'),p=bdPunct;
+  let h=`<p class="bst ${late?'bad':'ok'}">${s==='Pontual'?'A horas':late?s.replace('Atrasado ','Atrasado +'):esc(s)}</p>`;
+  if(!p)return h;const ok=p.n>=20,t=!ok?'Pontualidade: a recolher dados':p.pct>=70?'Normalmente pontual':p.median>0?'Normalmente '+p.median+' min atrasado':'Pontualidade irregular';
+  h+=`<button type="button" class="why" data-a="why" aria-expanded="${bdWhy}">${t}${ok&&p.median>0?' · costuma +'+p.median+' min':''} ⓘ</button>`;
+  if(bdWhy)h+=`<p class="sub">${ok?p.pct+'% à tabela (até 3 min de atraso) · ':''}${p.n} ${p.n===1?'viagem medida':'viagens medidas'} em 30 dias<br>${ok?'Média das viagens medidas nesta linha.':'São precisas pelo menos 20 para tirar conclusões.'}</p>`;
+  return h}
 function setFollow(on){bdFollow=on;const b=$('#bdc [data-a=follow]');b&&(b.classList.toggle('on',on),b.lastChild.textContent=on?'A seguir':'Estou a bordo')}
 function openBd(k){const m=busMarks.get(k);if(!m||!m.v)return;const v=m.v;bdKey=k;bdTl=null;bdPast=false;bdFollow=false;
   bd.style.setProperty('--c',v.color);bd.style.setProperty('--f',fg(v.color));
   $('#bdb').textContent=v.short;$('#bdop').textContent=(OPN[v.op||'hf']||'')+' · para';$('#bdto').textContent=v.headsign;
   const f=favs().includes(favId(v));$('#bdfav').setAttribute('aria-pressed',f);$('#bdfav').classList.toggle('on',f);
-  bd.hidden=false;document.body.classList.add('bdopen');bdUpdate();$('#bdl').scrollTop=0;
-  j('/api/trip?lines='+[...sel].join(',')+'&k='+encodeURIComponent(v.vehicle)+'&line='+encodeURIComponent(v.line)).then(d=>{if(bdKey===k){bdTl=Array.isArray(d.tl)?d.tl:false;bdUpdate()}}).catch(()=>{if(bdKey===k){bdTl=false;bdUpdate()}})}
-function closeBd(){bdKey=null;bdFollow=false;bd.hidden=true;document.body.classList.remove('bdopen')}
+  bdWhy=false;bdPunct=null;bd.hidden=false;document.body.classList.add('bdopen');bdUpdate();showRoute();
+  if(!v.sched)j('/api/punct?line='+encodeURIComponent(v.line)).then(d=>{if(bdKey===k){bdPunct=d;bdUpdate()}}).catch(()=>{});$('#bdl').scrollTop=0;
+  j('/api/trip?lines='+encodeURIComponent(selId(v)||'')+'&k='+encodeURIComponent(v.vehicle)+'&line='+encodeURIComponent(v.line)).then(d=>{if(bdKey===k){bdTl=Array.isArray(d.tl)?d.tl:false;bdUpdate();showRoute()}}).catch(()=>{if(bdKey===k){bdTl=false;bdUpdate()}})}
+function closeBd(){bdKey=null;bdFollow=false;bd.hidden=true;document.body.classList.remove('bdopen');clearRoute()}
 function bdUpdate(){const m=busMarks.get(bdKey);if(!m||!m.v)return;const v=m.v,tl=Array.isArray(bdTl)?bdTl:null,live=!v.sched&&typeof v.delay==='number',d=live?v.delay:0,
   nx=Math.max(0,Math.min(v.total-1,v.idx+1)),n=tl?tl.length:v.total,pc=Math.round((nx+1)/Math.max(1,v.total)*100),last=tl&&tl[tl.length-1];
   const prevC=$('#bdc [data-a=follow]'),on=bdFollow;
   $('#bdc').innerHTML=`<div class="bch"><h3><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3 2"/></svg>Horário</h3><button type="button" data-a="follow" class="${on?'on':''}"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="7.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg><span>${on?'A seguir':'Estou a bordo'}</span></button></div>
-    <p class="sub">${esc(bdStatus(v))}</p>${last&&last[2]!=null?`<p class="bce">Chega ao fim às <b class="num">${hsec(last[2]+d)}</b></p>`:''}
+    ${punctHtml(v)}${last&&last[2]!=null?`<p class="bce">Chega ao fim às <b class="num">${hsec(last[2]+d)}</b></p>`:''}
     <div class="pg"><i style="width:${pc}%"></i></div><p class="sub">Paragem ${Math.min(v.total,nx+1)} de ${v.total}</p>
     <p class="sub">${v.sched?'Horário previsto — sem localização em tempo real':`Localização em tempo real · autocarro ${esc(v.vehicle)}${v.speed==null?'':' · '+v.speed+' km/h'}`}</p>`;
   const L=$('#bdl'),sc=L.scrollTop;
   if(!tl){L.innerHTML=bdTl===false?`<p class="bdm">Não foi possível carregar as paragens deste autocarro.${v.next?`<br>Próxima paragem: <b>${esc(v.next.name)}</b>`:v.last?`<br>Última paragem: <b>${esc(v.last.name)}</b>`:''}</p>`:'<p class="bdm">A carregar paragens…</p>';return}
   const row=(s,i)=>{const c=i<nx?'pa':i===nx?'nx':'',en=i===n-1,t=s[2]==null?null:s[2]+d;
-    return`<li class="${c}${en?' en':''}"><time class="num">${hsec(t)}</time><span class="dt">${i===nx?BUSI:''}</span><div><b>${esc(s[1])}</b>${i===nx?'<small class="ok">Próxima paragem</small>':''}${en?'<small><span class="end">⚑ Termina aqui</span></small>':''}</div></li>`};
+    return`<li class="${c}${en?' en':''}"><time class="num">${t!=null&&hsec(t)!==hsec(s[2])?`<b>${hsec(t)}</b><s>${hsec(s[2])}</s>`:hsec(t)}</time><span class="dt">${i===nx?BUSI:''}</span><div><b>${esc(s[1])}</b>${i===nx?'<small class="ok">Próxima paragem</small>':''}${en?'<small><span class="end">⚑ Termina aqui</span></small>':''}</div></li>`};
   L.innerHTML=(nx>0?`<button type="button" class="past" data-a="past" aria-expanded="${bdPast}"><i>${bdPast?'▾':'▸'}</i> ${nx} ${nx===1?'paragem passada':'paragens passadas'}</button>`:'')+`<ol class="tl">${tl.map((s,i)=>i<nx&&!bdPast?'':row(s,i)).join('')}</ol>`;
   L.scrollTop=sc}
 bd.addEventListener('click',e=>{const b=e.target.closest('[data-a]');if(!b)return;const a=b.dataset.a,m=busMarks.get(bdKey),v=m&&m.v;
   if(a==='close')return closeBd();
+  if(a==='why'){bdWhy=!bdWhy;return bdUpdate()}
   if(a==='past'){bdPast=!bdPast;return bdUpdate()}
   if(!v)return;
   if(a==='follow'){setFollow(!bdFollow);if(bdFollow)map.flyTo(m.getLatLng(),Math.max(map.getZoom(),16));return}
@@ -275,7 +295,16 @@ $('#list').addEventListener('keydown',e=>{const c=e.target.closest('.card');c&&e
 function status(t,err,warn){const s=$('#st');s.textContent=t;s.className=err?'err':warn?'warn':''}
 let busy=false;
 async function refresh(){if(busy)return;if(!sel.size){drawBuses([]);$('#list').innerHTML='<div class="empty">Toca em <b>+ Linhas</b> para escolher as linhas.</div>';status('Sem linhas escolhidas');return}
-  busy=true;try{const d=await j('/api/vehicles?lines='+[...sel].join(','));drawBuses(d.vehicles);status(d.fallback?`Sem tempo real do Horários do Funchal · posições pelo horário · ${d.at}`:`${d.vehicles.length} autocarros · ${d.at}${sel.size>6?' · muitas linhas: só destinos':''}`,0,d.fallback)}
+  busy=true;try{
+    // 2 linhas por pedido, para cada pedido ficar abaixo do limite de 50 subpedidos do Cloudflare
+    const ids=[...sel],groups=[];for(let i=0;i<ids.length;i+=2)groups.push(ids.slice(i,i+2));
+    let next=0,okN=0,err=null,at='',fb=false;const vs=[];
+    await Promise.all([0,1,2].map(async()=>{while(next<groups.length){const g=groups[next++];
+      try{const d=await j('/api/vehicles?lines='+g.join(','));vs.push(...d.vehicles);okN++;at=d.at>at?d.at:at;fb=fb||d.fallback}
+      catch(e){err=e;vs.push(...vehicles.filter(v=>g.includes(selId(v))))}}}));
+    if(!okN&&err)throw err;
+    vs.sort((a,b)=>a.short.localeCompare(b.short,'pt',{numeric:true}));drawBuses(vs.filter(v=>sel.has(selId(v))));
+    status(fb?`Sem tempo real do Horários do Funchal · posições pelo horário · ${at}`:`${vehicles.length} autocarros · ${at}${err?' · algumas linhas por atualizar':''}`,0,fb||!!err)}
   catch(e){status('Erro: '+e.message,1)}busy=false}
 
 // ---------------------------------------------------------------- camadas (menu, escolher linhas, diálogos)
