@@ -1,0 +1,33 @@
+# Funchal em tempo real
+
+- **Horários do Funchal (ao vivo):** continua a vir da API, como antes.
+- **CAM e Rodoeste (Rede SIGA):** vêm do GTFS em `data/`. Não têm GPS: os autocarros aparecem com a posição estimada pelo horário (contorno tracejado, "pelo horário").
+- **Horários do Funchal (GTFS):** servem de reserva. Se a API do HF falhar, as linhas do HF passam a mostrar posições pelo horário em vez de ficarem vazias.
+
+## Atualizar os horários (quando saírem GTFS novos)
+Cada feed numa pasta própria, com os nomes normais (`agency.txt`, `routes.txt`, `trips.txt`, `stop_times.txt`, `stops.txt`, `shapes.txt`, `calendar_dates.txt`, `feed_info.txt`):
+
+    node tools/build-gtfs.js pasta-hf pasta-siga data
+
+Do feed SIGA só entram a CAM (agency 3) e a Rodoeste (agency 2); a agency 1 é o próprio HF.
+Depois é só publicar de novo (`data/` vai junto com o site, cerca de 4 MB).
+
+## Correr
+- Node: `node server.js` (lê `data/` do disco)
+- Cloudflare Pages: `_worker.js` lê `data/` pelos ficheiros estáticos (ASSETS)
+
+## Painel de monitorização — `/admin`
+Mostra, por autocarro: saída prevista, saída real, desvio, **último sinal**, há quanto tempo, e se o sinal está **ativo, parado, fraco, perdido ou sem sinal** (viagens que o horário GTFS diz que deviam estar na rua e nunca apareceram). Tem ainda estado da API do HF, validade dos GTFS, uptime do servidor, pesquisa, filtros e exportação CSV.
+
+**Ativar (obrigatório):** define o segredo `ADMIN_TOKEN` (uma palavra-passe grande). Sem ele o painel fica desligado.
+- Node: `ADMIN_TOKEN=a-tua-palavra-passe node server.js`
+- Cloudflare Pages: Settings → Variables and Secrets → `ADMIN_TOKEN` (tipo Secret)
+
+Depois abre `https://o-teu-site.pt/admin` e entra com esse token. Depois de 8 tentativas falhadas bloqueia 1 minuto.
+
+> «Último sinal» = última vez que o servidor viu o autocarro na API do HF. Só atualiza enquanto o painel ou o site estão abertos, e perde-se se o servidor reiniciar.
+
+## Modo de manutenção
+Interruptor no painel `/admin`. Ligado, todos os visitantes veem `manutencao/index.html` (estado 503) e a API responde 503; o `/admin` continua a funcionar. A página de manutenção recarrega sozinha quando desligares.
+- Node: o estado fica guardado em `maintenance.json` (já está no `.gitignore`).
+- Cloudflare Pages: para o estado ficar guardado, cria um KV namespace e liga-o ao projeto com o nome de variável **`STATE`** (Settings → Bindings → KV namespace). Sem KV funciona, mas pode voltar ao normal quando o Cloudflare reiniciar o worker. Mudanças podem demorar até ~1 min a chegar a todas as regiões.
