@@ -87,7 +87,7 @@ async function vehicles(ids) {
     const ls = idx >= 0 ? p.stops[idx] : null;
     const rs = p.stops.find((s, i) => i > idx && REF.includes(String(s.num).toUpperCase())), rr = rs && refRows.get(x.vehicle_number + '|' + x.trip_id + '|' + rs.id);
     const ref = rr ? { num: rs.num, name: rs.name, eta: rr.eta_seconds, sched: rr.scheduled_time, display: rr.display_time } : null;
-    out.push({ vehicle: x.vehicle_number, line: x.numero_novo, short: x.line_id, color: '#' + x.route_color, headsign: x.headsign, dir: x.direction_id,
+    out.push({ trip: x.trip_id, vehicle: x.vehicle_number, line: x.numero_novo, short: x.line_id, color: '#' + x.route_color, headsign: x.headsign, dir: x.direction_id,
       lat, lon, speed: v.speed == null ? null : Math.round(v.speed), delay: x.delay_seconds, ref, last: ls && { num: ls.num, name: ls.name }, idx, total: p.stops.length,
       depSched: dep0 == null ? null : hms(dep0), depReal: real == null ? null : hms(real), depKind: kind,
       tl: p.stops.map((s, i) => [s.num, s.name, sched[i] && sched[i][0] === s.id ? sched[i][1] : (sched.find(z => z[0] === s.id) || [])[1] ?? null]) });
@@ -234,9 +234,51 @@ const MON = { ids: '', chunks: [], at: [], sched: { at: 0, items: [] }, api: { o
 const nk = x => /^\d+$/.test(String(x)) ? String(parseInt(x, 10)) : String(x);
 const fmtT = ms => ms ? new Intl.DateTimeFormat('pt-PT', { timeZone: TZ, hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(ms) : null;
 const errTxt = e => { const m = String((e && e.message) || e || 'erro'); return /subrequest/i.test(m) ? 'Limite de pedidos do Cloudflare atingido neste momento (o painel tenta de novo sozinho)' : m.slice(0, 160); };
+// ---- histórico real (pontualidade em 30 dias + último sinal por linha)
+const HIST = { last: {}, trips: {}, dirty: false };
+function record(x, now) {
+  const l = nk(x.line);
+  HIST.last[l] = { t: now, vehicle: x.vehicle, headsign: x.headsign };
+  if (x.trip && x.delay != null && x.idx >= 1) (HIST.trips[l] ||= {})[today() + '|' + x.trip] = x.delay; // fica o último atraso visto da viagem
+  HIST.dirty = true;
+}
+const addDays = (d, k) => new Date(Date.UTC(+d.slice(0, 4), +d.slice(4, 6) - 1, +d.slice(6, 8) + k)).toISOString().slice(0, 10).replace(/-/g, '');
+function mergeHist(o) {
+  if (!o) return;
+  for (const [l, v] of Object.entries(o.last || {})) if (!HIST.last[l] || v.t > HIST.last[l].t) HIST.last[l] = v;
+  for (const [l, v] of Object.entries(o.trips || {})) HIST.trips[l] = { ...v, ...HIST.trips[l] };
+  const min = addDays(today(), -30);
+  for (const m of Object.values(HIST.trips)) for (const k in m) if (k.slice(0, 8) < min) delete m[k];
+}
+function punct(line) {
+  const d = Object.values(HIST.trips[nk(line)] || {}).sort((a, b) => a - b), n = d.length;
+  return { n, days: 30, pct: n ? Math.round(d.filter(x => x <= 180).length / n * 100) : null, median: n ? Math.round(d[n >> 1] / 60) : null };
+}
+async function linesBoard() {
+  const all = await sLines(), t = today(), now = localSec(), tn = Date.now(), days = [];
+  for (let k = -7; k <= 7; k++) days.push([k, await activeSet(addDays(t, k))]);
+  const out = [];
+  for (const info of all) {
+    let d; try { d = await sRaw(info.id); } catch { continue; }
+    let prev = null, next = null, run = null;
+    for (const p of d.p) for (const [si, start, ti] of p.t) for (const [k, set] of days) {
+      if (!set.has(d.sv[si])) continue;
+      const a = k * 86400 + start, end = a + p.tm[ti][p.tm[ti].length - 1], trip = { a, end, headsign: p.h };
+      if (a <= now) { if (!prev || a > prev.a) prev = trip; if (now < end && (!run || a < run.a)) run = trip; }
+      else if (!next || a < next.a) next = trip;
+    }
+    const s = info.op === 'hf' ? HIST.last[nk(info.num)] : null, age = s ? Math.round((tn - s.t) / 1000) : null;
+    const status = info.op !== 'hf' ? 'sem-gps' : age != null && age <= 180 ? 'ok' : run && now - run.a >= 120 ? 'sem-sinal' : run ? 'a-partir' : next && next.a < 86400 ? 'espera' : 'fim';
+    const f = x => x && { time: hhmm((x.a % 86400 + 86400) % 86400), day: Math.floor(x.a / 86400), arrive: hhmm((x.end % 86400 + 86400) % 86400), headsign: x.headsign };
+    out.push({ short: info.short, num: info.num, op: info.op, color: info.color, name: info.name, status, prev: f(prev), next: f(next),
+      last: s ? { at: new Intl.DateTimeFormat('pt-PT', { timeZone: TZ, day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(s.t), age, vehicle: s.vehicle, headsign: s.headsign } : null });
+  }
+  return { lines: out.sort((a, b) => String(a.short).localeCompare(String(b.short), 'pt', { numeric: true })) };
+}
 function track(list) { // regista a última vez que cada autocarro foi visto com sinal
   const now = Date.now();
   for (const x of list) { if (x.sched) continue;
+    record(x, now);
     const k = x.vehicle + '|' + x.line, p = mon.get(k), moved = !p || hav(p.lat, p.lon, x.lat, x.lon) >= 8;
     mon.set(k, { vehicle: x.vehicle, line: x.line, short: x.short, dir: x.dir == null ? null : x.dir, headsign: x.headsign, depSched: x.depSched, depReal: x.depReal, depKind: x.depKind,
       delay: x.delay == null ? null : x.delay, speed: x.speed == null ? null : x.speed, lat: x.lat, lon: x.lon, idx: x.idx, total: x.total,
@@ -286,7 +328,7 @@ const blocked = ip => { const f = fails.get(ip); return !!f && f.n >= 8 && Date.
 const FALLBACK = '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Em manutenção</title><body style="font:16px system-ui;display:grid;place-items:center;min-height:100vh;margin:0;background:#FBB900;color:#1d1500;text-align:center"><div><h1>Estamos em manutenção</h1><p>Voltamos em breve.</p></div>';
 
 const same = (x, y) => { x = String(x); y = String(y); let d = x.length ^ y.length; for (let i = 0; i < Math.max(x.length, y.length); i++) d |= (x.charCodeAt(i) || 0) ^ (y.charCodeAt(i) || 0); return d === 0; };
-const MON_CHUNK = 8, MON_PER_CALL = 1;
+const MON_CHUNK = 4, MON_PER_CALL = 1;
 let maintMem = { on: false, since: null }, maintAt = 0;
 async function getMaint(env) { if (Date.now() - maintAt < 5000) return maintMem;
   if (env.STATE) { try { maintMem = (await env.STATE.get('maintenance', 'json')) || { on: false, since: null }; } catch {} } maintAt = Date.now(); return maintMem; }
@@ -301,15 +343,26 @@ async function adminApi(req, u, env) {
   if (blocked(ip)) return J({ error: 'Demasiadas tentativas. Espera 1 minuto.' }, 429);
   if (bad(ip, same((req.headers.get('authorization') || '').replace(/^Bearer\s+/i, ''), tok))) return J({ error: 'Token inválido.' }, 401);
   const m = await getMaint(env);
+  if (u.pathname === '/api/admin/lines') return J(await linesBoard());
   if (u.pathname === '/api/admin/monitor') return J(await monitor(m, !!env.STATE));
   if (u.pathname === '/api/admin/maintenance' && req.method === 'POST') { if (!env.STATE) return J({ error: 'Falta ligar o KV «STATE» ao projeto (sem ele o modo de manutenção não consegue funcionar).' }, 409); let b = {}; try { b = await req.json(); } catch {} const r = await setMaint(env, b.on === true); return J({ on: r.on, since: r.since, persist: !!env.STATE }); }
   return J({ error: 'not found' }, 404);
 }
 
+// histórico no KV «STATE»: lê uma vez e grava no máximo de 5 em 5 min (o KV grátis limita as escritas)
+let histAt = 0, histLoaded = false;
+async function syncHist(env) {
+  if (!env.STATE || (histLoaded && (!HIST.dirty || Date.now() - histAt < 300000))) return;
+  histAt = Date.now();
+  try { mergeHist(await env.STATE.get('history', 'json')); histLoaded = true;
+    if (HIST.dirty) { HIST.dirty = false; await env.STATE.put('history', JSON.stringify({ last: HIST.last, trips: HIST.trips })); } } catch {}
+}
+
 export default {
-  async fetch(req, env) {
+  async fetch(req, env, ctx) {
     const u = new URL(req.url), q = Object.fromEntries(u.searchParams); ENV = env; ORIGIN = u.origin;
     T0 = T0 || Date.now();
+    if (u.pathname.startsWith('/api/')) { if (!histLoaded) await syncHist(env); else ctx.waitUntil(syncHist(env)); }
     try {
       if (u.pathname === '/admin' || u.pathname === '/admin/') { const r = await asset(env, u.origin, '/admin/'); return new Response(r.body, { status: r.status, headers: HTMLH }); }
       if (u.pathname.startsWith('/api/admin/')) return await adminApi(req, u, env);
@@ -328,6 +381,7 @@ export default {
       if (u.pathname === '/api/trip') { const r = await allVehicles((q.lines || '').split(',').filter(Boolean), true), v = r.vehicles.find(x => String(x.vehicle) === q.k && String(x.line) === q.line); return J({ tl: v ? v.tl : null }); }
     if (u.pathname === '/api/timetable') { const k = await sResolve(q.line); return k ? J(await sTimetable(k)) : J({ error: 'linha sem horário' }, 404); }
       if (u.pathname === '/api/table') return J(await tableData(q.line));
+      if (u.pathname === '/api/punct') return J(punct(q.line || ''));
       if (u.pathname === '/api/alerts') return J(await alerts());
       if (u.pathname.startsWith('/api/')) return J({ error: 'not found' }, 404);
       return env.ASSETS.fetch(req);
