@@ -86,7 +86,7 @@ async function vehicles(ids) {
     const ls = idx >= 0 ? p.stops[idx] : null;
     const rs = p.stops.find((s, i) => i > idx && REF.includes(String(s.num).toUpperCase())), rr = rs && refRows.get(x.vehicle_number + '|' + x.trip_id + '|' + rs.id);
     const ref = rr ? { num: rs.num, name: rs.name, eta: rr.eta_seconds, sched: rr.scheduled_time, display: rr.display_time } : null;
-    out.push({ vehicle: x.vehicle_number, line: x.numero_novo, short: x.line_id, color: '#' + x.route_color, headsign: x.headsign, dir: x.direction_id,
+    out.push({ trip: x.trip_id, vehicle: x.vehicle_number, line: x.numero_novo, short: x.line_id, color: '#' + x.route_color, headsign: x.headsign, dir: x.direction_id,
       lat, lon, speed: v.speed == null ? null : Math.round(v.speed), delay: x.delay_seconds, ref, last: ls && { num: ls.num, name: ls.name }, idx, total: p.stops.length,
       depSched: dep0 == null ? null : hms(dep0), depReal: real == null ? null : hms(real), depKind: kind,
       tl: p.stops.map((s, i) => [s.num, s.name, sched[i] && sched[i][0] === s.id ? sched[i][1] : (sched.find(z => z[0] === s.id) || [])[1] ?? null]) });
@@ -237,15 +237,57 @@ async function tile(z, x, y) {
 
 
 // ================= monitorização (painel /admin) =================
-const mon = new Map(), fails = new Map(), STALE = 20000;
+const mon = new Map(), fails = new Map(), STALE = 30000;
 let T0 = 0;
 const MON = { ids: '', chunks: [], at: [], sched: { at: 0, items: [] }, api: { ok: null, ms: null, err: null, at: 0 } };
 const nk = x => /^\d+$/.test(String(x)) ? String(parseInt(x, 10)) : String(x);
 const fmtT = ms => ms ? new Intl.DateTimeFormat('pt-PT', { timeZone: TZ, hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(ms) : null;
 const errTxt = e => { const m = String((e && e.message) || e || 'erro'); return /subrequest/i.test(m) ? 'Limite de pedidos do Cloudflare atingido neste momento (o painel tenta de novo sozinho)' : m.slice(0, 160); };
+// ---- histórico real (pontualidade em 30 dias + último sinal por linha)
+const HIST = { last: {}, trips: {}, dirty: false };
+function record(x, now) {
+  const l = nk(x.line);
+  HIST.last[l] = { t: now, vehicle: x.vehicle, headsign: x.headsign };
+  if (x.trip && x.delay != null && x.idx >= 1) (HIST.trips[l] ||= {})[today() + '|' + x.trip] = x.delay; // fica o último atraso visto da viagem
+  HIST.dirty = true;
+}
+const addDays = (d, k) => new Date(Date.UTC(+d.slice(0, 4), +d.slice(4, 6) - 1, +d.slice(6, 8) + k)).toISOString().slice(0, 10).replace(/-/g, '');
+function mergeHist(o) {
+  if (!o) return;
+  for (const [l, v] of Object.entries(o.last || {})) if (!HIST.last[l] || v.t > HIST.last[l].t) HIST.last[l] = v;
+  for (const [l, v] of Object.entries(o.trips || {})) HIST.trips[l] = { ...v, ...HIST.trips[l] };
+  const min = addDays(today(), -30);
+  for (const m of Object.values(HIST.trips)) for (const k in m) if (k.slice(0, 8) < min) delete m[k];
+}
+function punct(line) {
+  const d = Object.values(HIST.trips[nk(line)] || {}).sort((a, b) => a - b), n = d.length;
+  return { n, days: 30, pct: n ? Math.round(d.filter(x => x <= 180).length / n * 100) : null, median: n ? Math.round(d[n >> 1] / 60) : null };
+}
+async function linesBoard() {
+  const all = await sLines(), t = today(), now = localSec(), tn = Date.now(), days = [];
+  for (let k = -7; k <= 7; k++) days.push([k, await activeSet(addDays(t, k))]);
+  const out = [];
+  for (const info of all) {
+    let d; try { d = await sRaw(info.id); } catch { continue; }
+    let prev = null, next = null, run = null;
+    for (const p of d.p) for (const [si, start, ti] of p.t) for (const [k, set] of days) {
+      if (!set.has(d.sv[si])) continue;
+      const a = k * 86400 + start, end = a + p.tm[ti][p.tm[ti].length - 1], trip = { a, end, headsign: p.h };
+      if (a <= now) { if (!prev || a > prev.a) prev = trip; if (now < end && (!run || a < run.a)) run = trip; }
+      else if (!next || a < next.a) next = trip;
+    }
+    const s = info.op === 'hf' ? HIST.last[nk(info.num)] : null, age = s ? Math.round((tn - s.t) / 1000) : null;
+    const status = info.op !== 'hf' ? 'sem-gps' : age != null && age <= 180 ? 'ok' : run && now - run.a >= 120 ? 'sem-sinal' : run ? 'a-partir' : next && next.a < 86400 ? 'espera' : 'fim';
+    const f = x => x && { time: hhmm((x.a % 86400 + 86400) % 86400), day: Math.floor(x.a / 86400), arrive: hhmm((x.end % 86400 + 86400) % 86400), headsign: x.headsign };
+    out.push({ short: info.short, num: info.num, op: info.op, color: info.color, name: info.name, status, prev: f(prev), next: f(next),
+      last: s ? { at: new Intl.DateTimeFormat('pt-PT', { timeZone: TZ, day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(s.t), age, vehicle: s.vehicle, headsign: s.headsign } : null });
+  }
+  return { lines: out.sort((a, b) => String(a.short).localeCompare(String(b.short), 'pt', { numeric: true })) };
+}
 function track(list) { // regista a última vez que cada autocarro foi visto com sinal
   const now = Date.now();
   for (const x of list) { if (x.sched) continue;
+    record(x, now);
     const k = x.vehicle + '|' + x.line, p = mon.get(k), moved = !p || hav(p.lat, p.lon, x.lat, x.lon) >= 8;
     mon.set(k, { vehicle: x.vehicle, line: x.line, short: x.short, dir: x.dir == null ? null : x.dir, headsign: x.headsign, depSched: x.depSched, depReal: x.depReal, depKind: x.depKind,
       delay: x.delay == null ? null : x.delay, speed: x.speed == null ? null : x.speed, lat: x.lat, lon: x.lon, idx: x.idx, total: x.total,
@@ -309,10 +351,22 @@ async function adminApi(req, u, send) {
   const ip = req.socket.remoteAddress || '?';
   if (blocked(ip)) return send(429, { error: 'Demasiadas tentativas. Espera 1 minuto.' });
   if (bad(ip, same((req.headers.authorization || '').replace(/^Bearer\s+/i, ''), tok))) return send(401, { error: 'Token inválido.' });
+  if (u.pathname === '/api/admin/lines') return send(200, await linesBoard());
   if (u.pathname === '/api/admin/monitor') return send(200, await monitor(maint, maintPersist));
   if (u.pathname === '/api/admin/maintenance' && req.method === 'POST') { setMaint((await readBody(req)).on === true); return send(200, { on: maint.on, since: maint.since, persist: maintPersist }); }
   return send(404, { error: 'not found' });
 }
+
+// o servidor vigia todas as linhas sozinho, mesmo sem ninguém no site
+const HF = path.join(__dirname, 'history.json');
+try { mergeHist(JSON.parse(fs.readFileSync(HF, 'utf8'))); } catch (e) { if (e.code !== 'ENOENT') { console.error('history.json ilegível, guardado como .bak:', e.message); try { fs.renameSync(HF, HF + '.bak'); } catch {} } }
+const saveHist = () => { if (!HIST.dirty) return; try { mergeHist({}); fs.writeFileSync(HF + '.tmp', JSON.stringify({ last: HIST.last, trips: HIST.trips })); fs.renameSync(HF + '.tmp', HF); HIST.dirty = false; } catch (e) { console.error('histórico:', e.message); } };
+let watching = false;
+const watch = async () => { if (watching) return; watching = true; try { await monitor(maint, maintPersist); } catch (e) { console.error('monitor:', e.message); } watching = false; };
+setInterval(watch, 5000); watch();
+setInterval(saveHist, 60000);
+for (const s of ['SIGINT', 'SIGTERM']) process.on(s, () => { saveHist(); process.exit(0); });
+process.on('unhandledRejection', e => console.error('erro:', (e && e.message) || e));
 
 http.createServer(async (req, res) => {
   const u = new URL(req.url, 'http://x'), q = Object.fromEntries(u.searchParams);
@@ -330,6 +384,7 @@ http.createServer(async (req, res) => {
     if (u.pathname === '/api/trip') { const r = await allVehicles((q.lines || '').split(',').filter(Boolean), true), v = r.vehicles.find(x => String(x.vehicle) === q.k && String(x.line) === q.line); return send(200,{ tl: v ? v.tl : null }); }
     if (u.pathname === '/api/timetable') { const k = await sResolve(q.line); return k ? send(200, await sTimetable(k)) : send(404, { error: 'linha sem horário' }); }
     if (u.pathname === '/api/table') return send(200, await tableData(q.line));
+    if (u.pathname === '/api/punct') return send(200, punct(q.line || ''));
     if (u.pathname === '/api/alerts') return send(200, await alerts());
     const files = { '/': ['index.html', 'text/html'], '/index.html': ['index.html', 'text/html'], '/style.css': ['style.css', 'text/css'], '/app.js': ['app.js', 'text/javascript'] };
     const f = files[u.pathname]; if (!f) return send(404, { error: 'not found' });
