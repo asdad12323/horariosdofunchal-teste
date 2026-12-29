@@ -319,3 +319,8 @@ body.bdopen .fab,body.bdopen .zoom,body.bdopen .theme{opacity:0;pointer-events:n
 body.bdopen .fab,body.bdopen .zoom,body.bdopen .theme{opacity:1;pointer-events:auto}
 }
 @media(prefers-reduced-motion:reduce){#bd{animation:none}}
+
+.tl time b{display:block;color:var(--ink,inherit);font-size:15px}
+.tl time s{display:block;font-size:12px}
+.bst{margin:0;font-size:20px;font-weight:800}
+.why{background:none;border:0;padding:4px 0;color:var(--mute);font:inherit;font-size:14px;text-align:left;cursor:pointer}
