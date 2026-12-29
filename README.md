@@ -25,7 +25,13 @@ Mostra, por autocarro: saída prevista, saída real, desvio, **último sinal**, 
 
 Depois abre `https://o-teu-site.pt/admin` e entra com esse token. Depois de 8 tentativas falhadas bloqueia 1 minuto.
 
-> «Último sinal» = última vez que o servidor viu o autocarro na API do HF. Só atualiza enquanto o painel ou o site estão abertos, e perde-se se o servidor reiniciar.
+> Com `node server.js`, o servidor vigia todas as linhas sozinho e guarda o último sinal e 30 dias de atrasos em `history.json`.
+> No Cloudflare Pages não há processo sempre ligado: só recolhe enquanto há visitas, e só guarda com o KV `STATE`.
+
+### Manter sempre ligado
+    npm i -g pm2
+    ADMIN_TOKEN=a-tua-palavra-passe pm2 start server.js --name autocarros
+    pm2 save && pm2 startup
 
 ## Modo de manutenção
 Interruptor no painel `/admin`. Ligado, todos os visitantes veem `manutencao/index.html` (estado 503) e a API responde 503; o `/admin` continua a funcionar. A página de manutenção recarrega sozinha quando desligares.
@@ -37,5 +43,5 @@ Interruptor no painel `/admin`. Ligado, todos os visitantes veem `manutencao/ind
   A mudança chega a todos os visitantes em alguns segundos (no máximo ~1 min).
 
 ## Painel: como funciona a atualização
-O painel pede os dados de 1 em 1 s, mas o servidor pergunta à API do Horários do Funchal por grupos de linhas, cada grupo de ~20 em ~20 s (o Cloudflare limita os pedidos por visita e assim não sobrecarregamos a API). O painel só trabalha enquanto o separador está visível.
+O painel pede os dados de 5 em 5 s, mas o servidor pergunta à API do Horários do Funchal por grupos de linhas, cada grupo de ~20 em ~20 s (o Cloudflare limita os pedidos por visita e assim não sobrecarregamos a API). O painel só trabalha enquanto o separador está visível.
 O botão «Ver no site» abre o site normal já com a linha escolhida, centra o mapa no autocarro e abre o seu painel.
