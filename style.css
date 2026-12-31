@@ -283,9 +283,9 @@ body.sfull .theme{opacity:1;pointer-events:auto}
 .bdc{background:var(--card);border-radius:22px;padding:14px 16px 12px;margin:0 0 -1px;box-shadow:0 2px 14px rgba(0,0,0,.12);border:1px solid var(--line)}
 .bch{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;margin-bottom:6px}
 .bch h3{display:flex;align-items:center;gap:8px;margin:0;font-size:21px;font-weight:800;letter-spacing:-.02em}
-.bch button{display:flex;align-items:center;gap:8px;border:0;border-radius:14px;background:var(--tip);color:var(--tipf);font-weight:800;padding:11px 16px;min-height:44px;white-space:nowrap}
-.bch button.on{background:var(--y);color:var(--yink)}
-.bch button:active{transform:scale(.97)}
+.bch>button{display:flex;align-items:center;gap:8px;border:0;border-radius:14px;background:var(--tip);color:var(--tipf);font-weight:800;padding:11px 16px;min-height:44px;white-space:nowrap}
+.bch>button.on{background:var(--y);color:var(--yink)}
+.bch>button:active{transform:scale(.97)}
 .bdc p{margin:2px 0}.bce{font-size:14px}
 .pg{height:6px;border-radius:3px;background:var(--line);margin:8px 0 6px;overflow:hidden}
 .pg i{display:block;height:100%;background:var(--tip);border-radius:3px;transition:width .6s}
@@ -324,3 +324,6 @@ body.bdopen .fab,body.bdopen .zoom,body.bdopen .theme{opacity:1;pointer-events:a
 .tl time s{display:block;font-size:12px}
 .bst{margin:0;font-size:20px;font-weight:800}
 .why{background:none;border:0;padding:4px 0;color:var(--mute);font:inherit;font-size:14px;text-align:left;cursor:pointer}
+.bch>div{flex:1;min-width:0}
+.bch>button{flex:none}
+.why{font-size:14px;font-weight:500;line-height:1.3}
