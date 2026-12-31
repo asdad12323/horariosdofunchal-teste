@@ -327,3 +327,9 @@ body.bdopen .fab,body.bdopen .zoom,body.bdopen .theme{opacity:1;pointer-events:a
 .bch>div{flex:1;min-width:0}
 .bch>button{flex:none}
 .why{font-size:14px;font-weight:500;line-height:1.3}
+/* botão do tema: afastado dos créditos do mapa, animação igual à de manutencao/index.html */
+#themebtn svg{transition:transform .5s cubic-bezier(.2,.8,.2,1),opacity .3s}
+#themebtn:active svg{transform:scale(.85)}
+.theme{bottom:calc(var(--sh) + 44px)}
+@media(min-width:900px),(orientation:landscape) and (max-height:520px){.theme{bottom:calc(48px + env(safe-area-inset-bottom,0px))}}
+@media(prefers-reduced-motion:reduce){#themebtn svg{transition:none}}
