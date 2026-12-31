@@ -264,8 +264,8 @@ function closeBd(){bdKey=null;bdFollow=false;bd.hidden=true;document.body.classL
 function bdUpdate(){const m=busMarks.get(bdKey);if(!m||!m.v)return;const v=m.v,tl=Array.isArray(bdTl)?bdTl:null,live=!v.sched&&typeof v.delay==='number',d=live?v.delay:0,
   nx=Math.max(0,Math.min(v.total-1,v.idx+1)),n=tl?tl.length:v.total,pc=Math.round((nx+1)/Math.max(1,v.total)*100),last=tl&&tl[tl.length-1];
   const prevC=$('#bdc [data-a=follow]'),on=bdFollow;
-  $('#bdc').innerHTML=`<div class="bch"><h3><svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3 2"/></svg>Horário</h3><button type="button" data-a="follow" class="${on?'on':''}"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="7.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg><span>${on?'A seguir':'Estou a bordo'}</span></button></div>
-    ${punctHtml(v)}${last&&last[2]!=null?`<p class="bce">Chega ao fim às <b class="num">${hsec(last[2]+d)}</b></p>`:''}
+  $('#bdc').innerHTML=`<div class="bch"><div>${punctHtml(v)}</div><button type="button" data-a="follow" class="${on?'on':''}"><svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="3"/><circle cx="12" cy="12" r="7.5"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg><span>${on?'A seguir':'Estou a bordo'}</span></button></div>
+    ${last&&last[2]!=null?`<p class="bce">Chega ao fim às <b class="num">${hsec(last[2]+d)}</b></p>`:''}
     <div class="pg"><i style="width:${pc}%"></i></div><p class="sub">Paragem ${Math.min(v.total,nx+1)} de ${v.total}</p>
     <p class="sub">${v.sched?'Horário previsto — sem localização em tempo real':`Localização em tempo real · autocarro ${esc(v.vehicle)}${v.speed==null?'':' · '+v.speed+' km/h'}`}</p>`;
   const L=$('#bdl'),sc=L.scrollTop;
