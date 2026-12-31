@@ -235,12 +235,11 @@ const nk = x => /^\d+$/.test(String(x)) ? String(parseInt(x, 10)) : String(x);
 const fmtT = ms => ms ? new Intl.DateTimeFormat('pt-PT', { timeZone: TZ, hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(ms) : null;
 const errTxt = e => { const m = String((e && e.message) || e || 'erro'); return /subrequest/i.test(m) ? 'Limite de pedidos do Cloudflare atingido neste momento (o painel tenta de novo sozinho)' : m.slice(0, 160); };
 // ---- histórico real (pontualidade em 30 dias + último sinal por linha)
-const HIST = { last: {}, trips: {}, dirty: false };
+const HIST = { last: {}, trips: {}, pend: {} };
 function record(x, now) {
   const l = nk(x.line);
   HIST.last[l] = { t: now, vehicle: x.vehicle, headsign: x.headsign };
-  if (x.trip && x.delay != null && x.idx >= 1) (HIST.trips[l] ||= {})[today() + '|' + x.trip] = x.delay; // fica o último atraso visto da viagem
-  HIST.dirty = true;
+  if (x.trip && x.delay != null && x.idx >= 1) { const d = Math.round(x.delay / 30) * 30; (HIST.trips[l] ||= {})[today() + '|' + x.trip] = d; HIST.pend[l + '|' + x.trip] = [today(), l, x.trip, d]; }
 }
 const addDays = (d, k) => new Date(Date.UTC(+d.slice(0, 4), +d.slice(4, 6) - 1, +d.slice(6, 8) + k)).toISOString().slice(0, 10).replace(/-/g, '');
 function mergeHist(o) {
@@ -254,12 +253,12 @@ function punct(line) {
   const d = Object.values(HIST.trips[nk(line)] || {}).sort((a, b) => a - b), n = d.length;
   return { n, days: 30, pct: n ? Math.round(d.filter(x => x <= 180).length / n * 100) : null, median: n ? Math.round(d[n >> 1] / 60) : null };
 }
-async function linesBoard() {
+async function linesBoard(from) {
   const all = await sLines(), t = today(), now = localSec(), tn = Date.now(), days = [];
   for (let k = -7; k <= 7; k++) days.push([k, await activeSet(addDays(t, k))]);
   const out = [];
-  for (const info of all) {
-    let d; try { d = await sRaw(info.id); } catch { continue; }
+  for (const info of all.slice(from, from + 8)) {
+    let d; try { d = await sget('l/' + info.id.replace(':', '-') + '.json'); } catch { continue; }
     let prev = null, next = null, run = null;
     for (const p of d.p) for (const [si, start, ti] of p.t) for (const [k, set] of days) {
       if (!set.has(d.sv[si])) continue;
@@ -273,7 +272,7 @@ async function linesBoard() {
     out.push({ short: info.short, num: info.num, op: info.op, color: info.color, name: info.name, status, prev: f(prev), next: f(next),
       last: s ? { at: new Intl.DateTimeFormat('pt-PT', { timeZone: TZ, day: '2-digit', month: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit' }).format(s.t), age, vehicle: s.vehicle, headsign: s.headsign } : null });
   }
-  return { lines: out.sort((a, b) => String(a.short).localeCompare(String(b.short), 'pt', { numeric: true })) };
+  return { lines: out, next: from + 8 < all.length ? from + 8 : null };
 }
 function track(list) { // regista a última vez que cada autocarro foi visto com sinal
   const now = Date.now();
@@ -290,6 +289,8 @@ async function monitor(maintState, persist) {
   let ids = []; try { ids = ((await lines()) || []).map(x => x.line_short_name).filter(Boolean); } catch (e) { MON.api = { ok: false, ms: null, err: errTxt(e), at: now }; }
   if (ids.length) { const sig = ids.join(','); if (sig !== MON.ids) { MON.ids = sig; MON.chunks = []; MON.at = []; for (let i = 0; i < ids.length; i += MON_CHUNK) MON.chunks.push(ids.slice(i, i + MON_CHUNK)); } }
   // vai buscar TODAS as linhas, uns grupos de cada vez (o Cloudflare limita os pedidos por visita)
+  const auto = now - (MON.auto || 0) < 300000;
+  if (auto) { MON.chunks.forEach((c, i) => MON.at[i] = now); MON.api = { ok: true, ms: null, err: null, at: now, auto: true }; }
   let did = 0;
   for (const i of MON.chunks.map((c, n) => n).sort((a, b) => (MON.at[a] || 0) - (MON.at[b] || 0))) {
     if (did >= MON_PER_CALL || now - (MON.at[i] || 0) < STALE) break;
@@ -298,13 +299,14 @@ async function monitor(maintState, persist) {
     catch (e) { MON.api = { ok: false, ms: Date.now() - t1, err: errTxt(e), at: Date.now() }; MON.at[i] = t1 - STALE + 5000; }
     did++; }
   // viagens que, pelo horário (GTFS), deviam estar a circular (calculado de 20 em 20 s)
-  if (!did && now - MON.sched.at > STALE) { MON.sched.at = now;
-    try { const S = await sLines(), keys = S.filter(l => l.op === 'hf').map(l => l.id); MON.sched.items = keys.length ? (await sVehicles(keys)).map(s => ({ line: s.line, short: s.short, dir: s.dir, headsign: s.headsign, depSched: s.depSched, lat: s.lat, lon: s.lon, idx: s.idx, total: s.total })) : []; } catch {} }
+  if (!did) try { const keys = (await sLines()).filter(l => l.op === 'hf').map(l => l.id), from = (MON.sched.pos || 0) % (keys.length || 1); MON.sched.pos = from + 6; MON.sched.by ||= {};
+    for (const k of keys.slice(from, from + 6)) MON.sched.by[k] = (await sVehicles([k])).map(s => ({ line: s.line, short: s.short, dir: s.dir, headsign: s.headsign, depSched: s.depSched, lat: s.lat, lon: s.lon, idx: s.idx, total: s.total }));
+    MON.sched.items = Object.values(MON.sched.by).flat(); } catch {}
   const rows = [], entries = [...mon.values()].filter(m => now - m.seen < 2 * 3600e3);
   for (const m of entries) {
     const age = Math.round((now - m.seen) / 1000), still = Math.round((now - m.moved) / 1000), end = m.idx >= m.total - 1;
     if (age > (end ? 600 : 1200)) continue;
-    const st = end ? 'terminou' : age <= 60 ? (still > 300 ? 'parado' : 'ok') : age <= 180 ? 'fraco' : 'perdido';
+    const st = end ? 'terminou' : age <= 150 ? (still > 300 ? 'parado' : 'ok') : age <= 300 ? 'fraco' : 'perdido';
     rows.push({ kind: 'gps', vehicle: m.vehicle, line: m.line, short: m.short, dir: m.dir, headsign: m.headsign, depSched: m.depSched, depReal: m.depReal, depKind: m.depKind,
       depDiff: m.depSched && m.depReal ? Math.round((sec(m.depReal) - sec(m.depSched)) / 60) : null, delay: m.delay, speed: m.speed,
       lastSignal: fmtT(m.seen), age, stillFor: still, lat: m.lat, lon: m.lon, idx: m.idx, total: m.total, status: st }); }
@@ -343,26 +345,60 @@ async function adminApi(req, u, env) {
   if (blocked(ip)) return J({ error: 'Demasiadas tentativas. Espera 1 minuto.' }, 429);
   if (bad(ip, same((req.headers.get('authorization') || '').replace(/^Bearer\s+/i, ''), tok))) return J({ error: 'Token inválido.' }, 401);
   const m = await getMaint(env);
-  if (u.pathname === '/api/admin/lines') return J(await linesBoard());
+  if (u.pathname === '/api/admin/collect') return J(await collect(env, +u.searchParams.get('g') || 0));
+  await loadDb(env);
+  if (u.pathname === '/api/admin/lines') return J(await linesBoard(+u.searchParams.get('from') || 0));
   if (u.pathname === '/api/admin/monitor') return J(await monitor(m, !!env.STATE));
   if (u.pathname === '/api/admin/maintenance' && req.method === 'POST') { if (!env.STATE) return J({ error: 'Falta ligar o KV «STATE» ao projeto (sem ele o modo de manutenção não consegue funcionar).' }, 409); let b = {}; try { b = await req.json(); } catch {} const r = await setMaint(env, b.on === true); return J({ on: r.on, since: r.since, persist: !!env.STATE }); }
   return J({ error: 'not found' }, 404);
 }
 
-// histórico no KV «STATE»: lê uma vez e grava no máximo de 5 em 5 min (o KV grátis limita as escritas)
-let histAt = 0, histLoaded = false;
-async function syncHist(env) {
-  if (!env.STATE || (histLoaded && (!HIST.dirty || Date.now() - histAt < 300000))) return;
-  histAt = Date.now();
-  try { mergeHist(await env.STATE.get('history', 'json')); histLoaded = true;
-    if (HIST.dirty) { HIST.dirty = false; await env.STATE.put('history', JSON.stringify({ last: HIST.last, trips: HIST.trips })); } } catch {}
+// ---- base de dados D1 (variável «DB»): autocarros vistos e atraso de cada viagem
+let dbReady = false, dbAt = 0;
+const written = {};
+async function initDb(db) { if (dbReady) return;
+  await db.batch([db.prepare('CREATE TABLE IF NOT EXISTS bus (line TEXT, vehicle TEXT, seen INTEGER, data TEXT, PRIMARY KEY (line, vehicle)) WITHOUT ROWID'),
+    db.prepare('CREATE TABLE IF NOT EXISTS trips (line TEXT, day TEXT, trip TEXT, delay INTEGER, PRIMARY KEY (line, day, trip)) WITHOUT ROWID')]); dbReady = true; }
+async function loadDb(env) {
+  if (!env.DB || Date.now() - dbAt < 30000) return;
+  await initDb(env.DB);
+  const { results } = await env.DB.prepare('SELECT line, seen, data FROM bus').all(), now = Date.now();
+  for (const r of results) {
+    if (r.line === '_cron') { MON.auto = r.seen; continue; }
+    const m = JSON.parse(r.data), k = m.vehicle + '|' + m.line;
+    if (!HIST.last[r.line] || r.seen > HIST.last[r.line].t) HIST.last[r.line] = { t: r.seen, vehicle: m.vehicle, headsign: m.headsign };
+    if (now - r.seen < 2 * 3600e3 && (!mon.has(k) || r.seen > mon.get(k).seen)) { mon.set(k, m); written[k] = r.seen; }
+  }
+  dbAt = now;
+}
+const PUT_BUS = 'INSERT INTO bus VALUES (?1,?2,?3,?4) ON CONFLICT (line, vehicle) DO UPDATE SET seen=excluded.seen, data=excluded.data WHERE excluded.seen > bus.seen';
+// chamado pelo worker «recolha»: um grupo de 3 linhas por pedido
+async function collect(env, g) {
+  if (!env.DB) throw new Error('Falta ligar a base de dados D1 «DB» ao projeto.');
+  await loadDb(env);
+  const ids = ((await lines()) || []).map(x => x.line_short_name).filter(Boolean), groups = Math.ceil(ids.length / 3);
+  const part = ids.slice(g * 3, g * 3 + 3); if (part.length) await vehicles(part);
+  const now = Date.now(), put = env.DB.prepare(PUT_BUS), q = [];
+  for (const [k, m] of mon) if (now - m.seen < 60000 && m.seen !== written[k]) { q.push(put.bind(nk(m.line), String(m.vehicle), m.seen, JSON.stringify(m))); written[k] = m.seen; }
+  const trip = env.DB.prepare('INSERT INTO trips VALUES (?1,?2,?3,?4) ON CONFLICT (line, day, trip) DO UPDATE SET delay=excluded.delay WHERE delay <> excluded.delay');
+  for (const [day, l, t, d] of Object.values(HIST.pend)) q.push(trip.bind(l, day, t, d));
+  HIST.pend = {};
+  if (g === 0) { q.push(put.bind('_cron', '0', now, '{}'));
+    if (new Date().getUTCMinutes() < 2) q.push(env.DB.prepare('DELETE FROM trips WHERE day < ?1').bind(addDays(today(), -30))); }
+  if (q.length) await env.DB.batch(q);
+  return { groups, saved: q.length };
+}
+async function punctDb(env, line) {
+  if (env.DB) { await initDb(env.DB); const l = nk(line);
+    const { results } = await env.DB.prepare('SELECT day, trip, delay FROM trips WHERE line = ?1 AND day >= ?2').bind(l, addDays(today(), -30)).all();
+    HIST.trips[l] = Object.fromEntries(results.map(r => [r.day + '|' + r.trip, r.delay])); }
+  return punct(line);
 }
 
 export default {
-  async fetch(req, env, ctx) {
+  async fetch(req, env) {
     const u = new URL(req.url), q = Object.fromEntries(u.searchParams); ENV = env; ORIGIN = u.origin;
     T0 = T0 || Date.now();
-    if (u.pathname.startsWith('/api/')) { if (!histLoaded) await syncHist(env); else ctx.waitUntil(syncHist(env)); }
     try {
       if (u.pathname === '/admin' || u.pathname === '/admin/') { const r = await asset(env, u.origin, '/admin/'); return new Response(r.body, { status: r.status, headers: HTMLH }); }
       if (u.pathname.startsWith('/api/admin/')) return await adminApi(req, u, env);
@@ -381,7 +417,7 @@ export default {
       if (u.pathname === '/api/trip') { const r = await allVehicles((q.lines || '').split(',').filter(Boolean), true), v = r.vehicles.find(x => String(x.vehicle) === q.k && String(x.line) === q.line); return J({ tl: v ? v.tl : null }); }
     if (u.pathname === '/api/timetable') { const k = await sResolve(q.line); return k ? J(await sTimetable(k)) : J({ error: 'linha sem horário' }, 404); }
       if (u.pathname === '/api/table') return J(await tableData(q.line));
-      if (u.pathname === '/api/punct') return J(punct(q.line || ''));
+      if (u.pathname === '/api/punct') return J(await punctDb(env, q.line || ''));
       if (u.pathname === '/api/alerts') return J(await alerts());
       if (u.pathname.startsWith('/api/')) return J({ error: 'not found' }, 404);
       return env.ASSETS.fetch(req);
