@@ -140,7 +140,7 @@ td .m{color:var(--mute)}
     <div class="empty" id="none" hidden>Nenhum autocarro para mostrar.</div>
   </div>
 
-  <p class="foot"><b>Como ler:</b> «Último sinal» é a última vez que o servidor viu o autocarro com GPS na API do Horários do Funchal; o painel pede os dados de 5 em 5 s, mas o servidor só volta a perguntar à API do HF a cada linha periodicamente (para não a sobrecarregar). O separador «Todas as linhas» guarda o último sinal mesmo depois de reiniciar. <b>Sinal ativo</b> = visto há menos de 60 s · <b>Parado</b> = com sinal mas sem se mexer há mais de 5 min · <b>Sinal fraco</b> = 1 a 3 min sem sinal · <b>Perdido</b> = mais de 3 min · <b>Sem sinal</b> = devia estar a circular pelo horário (GTFS) e nunca apareceu.</p>
+  <p class="foot"><b>Como ler:</b> «Último sinal» é a última vez que o servidor viu o autocarro com GPS na API do Horários do Funchal; o painel pede os dados de 5 em 5 s, mas o servidor só volta a perguntar à API do HF a cada linha periodicamente (para não a sobrecarregar). O separador «Todas as linhas» guarda o último sinal mesmo depois de reiniciar. <b>Sinal ativo</b> = visto há menos de 60 s (no Cloudflare, 150 s) · <b>Parado</b> = com sinal mas sem se mexer há mais de 5 min · <b>Sinal fraco</b> = 1 a 3 min sem sinal · <b>Perdido</b> = mais de 3 min · <b>Sem sinal</b> = devia estar a circular pelo horário (GTFS) e nunca apareceu.</p>
 </main>
 </div>
 
@@ -166,8 +166,13 @@ function enter(){var v=$('#tok').value.trim();if(!v)return;tok=v;$('#lerr').text
 var DIRL={0:'Ida',1:'Volta'};
 var view='bus',LS={ok:['ok','Com sinal'],'sem-sinal':['sem-sinal','Sem sinal'],'a-partir':['parado','A partir'],espera:['terminou','À espera da próxima'],fim:['terminou','Terminou por hoje'],'sem-gps':['terminou','Só horário (sem GPS)']};
 function when(x){if(!x)return '—';var d=x.day===0?'':x.day===-1?'ontem ':x.day===1?'amanhã ':(x.day>0?'daqui a ':'há ')+Math.abs(x.day)+' dias ';return d+'<b>'+esc(x.time)+'</b> → '+esc(x.headsign)+' <span class="m">(chega '+esc(x.arrive)+')</span>'}
-function loadLines(){if(view!=='lin')return;api('/api/admin/lines').then(function(d){$('#lrows').innerHTML=d.lines.map(function(l){var s=LS[l.status],u=l.last;
-  return '<tr><td><b>'+esc(l.short)+'</b></td><td><span class="tag t-'+s[0]+'">'+s[1]+'</span></td><td>'+(u?esc(u.at)+' <span class="m">· há '+ago(u.age)+' · nº '+esc(u.vehicle)+' → '+esc(u.headsign)+'</span>':'<span class="m">'+(l.op==='hf'?'ainda não registado':'—')+'</span>')+'</td><td>'+when(l.prev)+'</td><td>'+when(l.next)+'</td></tr>'}).join('')}).catch(function(e){$('#lrows').innerHTML='<tr><td colspan="5">'+esc(e.message)+'</td></tr>'})}
+var lAt=0,lBusy=false;
+function lineRow(l){var s=LS[l.status],u=l.last;
+  return '<tr><td><b>'+esc(l.short)+'</b></td><td><span class="tag t-'+s[0]+'">'+s[1]+'</span></td><td>'+(u?esc(u.at)+' <span class="m">· há '+ago(u.age)+' · nº '+esc(u.vehicle)+' → '+esc(u.headsign)+'</span>':'<span class="m">'+(l.op==='hf'?'ainda não registado':'—')+'</span>')+'</td><td>'+when(l.prev)+'</td><td>'+when(l.next)+'</td></tr>'}
+function loadLines(){if(view!=='lin'||lBusy||Date.now()-lAt<60000)return;lBusy=true;var all=[];
+  (function page(from){return api('/api/admin/lines?from='+from).then(function(d){all=all.concat(d.lines);if(d.next!=null){if(!lAt)draw();return page(d.next)}lAt=Date.now();draw()})})(0)
+  .catch(function(e){if(!all.length&&!lAt)$('#lrows').innerHTML='<tr><td colspan="5">'+esc(e.message)+'</td></tr>'}).then(function(){lBusy=false});
+  function draw(){all.sort(function(a,b){return String(a.short).localeCompare(String(b.short),'pt',{numeric:true})});$('#lrows').innerHTML=all.map(lineRow).join('')}}
 function setView(v){view=v;$('#vbus').setAttribute('aria-pressed',v==='bus');$('#vlin').setAttribute('aria-pressed',v==='lin');$('#bw').hidden=$('#btools').hidden=v!=='bus';$('#lw').hidden=v!=='lin';loadLines()}
 $('#vbus').onclick=function(){setView('bus')};$('#vlin').onclick=function(){setView('lin')};
 function load(){if(busy)return Promise.resolve(true);busy=true;var t0=Date.now();
@@ -184,7 +189,7 @@ function render(){var d=data,s=d.summary;
   var sw=$('#mtsw');sw.setAttribute('aria-checked',m.on);sw.disabled=!m.persist&&!m.on;
   var w=$('#mtw');if(!m.persist){w.hidden=false;if(!w.dataset.done){w.dataset.done=1;w.innerHTML='<b>Falta um passo para o modo de manutenção funcionar.</b> O Cloudflare precisa de um sítio onde guardar o interruptor (KV):<ol><li>Cloudflare → Storage &amp; databases → KV → <b>Create</b> (nome: <i>funchal-state</i>).</li><li>Projeto Pages → Settings → Bindings → Add → <b>KV namespace</b>: nome da variável <b>STATE</b>, escolhe o namespace.</li><li>Faz um novo deploy (Deployments → Retry deployment).</li></ol>'}}else w.hidden=true;
   var a=d.api;$('#api').innerHTML='<span class="tag '+(a.ok===false?'t-bad':'t-ok')+'">'+(a.ok===false?'Com falhas':'Operacional')+'</span>';
-  $('#apis').textContent=(a.ok===false?(a.err||'Sem resposta'):(a.ms!=null?'Resposta em '+a.ms+' ms':'A ligar…'))+' · linhas verificadas: '+d.cover.lines+'/'+d.cover.total;
+  $('#apis').textContent=(a.ok===false?(a.err||'Sem resposta'):(a.ms!=null?'Resposta em '+a.ms+' ms':(a.auto?'Recolha automática ativa':'A ligar…')))+' · linhas verificadas: '+d.cover.lines+'/'+d.cover.total;
   var live=s.ok+s.parado+s.fraco;$('#cok').textContent=live;$('#cok2').textContent=(s.parado||s.fraco)?s.parado+' parado(s) · '+s.fraco+' com sinal fraco':'GPS a responder agora';
   var bad=s.perdido+s['sem-sinal'];$('#cbad').textContent=bad;$('#cbad').style.color=bad?'var(--bad)':'';$('#cbad2').textContent=s.perdido+' perdido(s) · '+s['sem-sinal']+' esperado(s) pelo horário';
   var g=d.gtfs&&d.gtfs[0];if(g){var ex=d.gtfs.some(function(x){return x.expired});$('#gt').innerHTML='<span class="tag '+(ex?'t-bad':'t-ok')+'">'+(ex?'Expirado':'Em dia')+'</span>';$('#gts').textContent=d.gtfs.map(function(x){return(x.publisher||'GTFS')+': até '+gd(x.end)}).join(' · ')}else{$('#gt').textContent='—';$('#gts').textContent='Sem dados GTFS (falta a pasta data/ no site?)'}
