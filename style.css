@@ -281,7 +281,7 @@ body.sfull .theme{opacity:1;pointer-events:auto}
 .bdt small{display:block;color:var(--mute);font-size:12px}
 .bdt b{display:block;font-size:19px;font-weight:800;letter-spacing:-.02em;line-height:1.2}
 .bdc{background:var(--card);border-radius:22px;padding:14px 16px 12px;margin:0 0 -1px;box-shadow:0 2px 14px rgba(0,0,0,.12);border:1px solid var(--line)}
-.bch{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:6px}
+.bch{display:flex;align-items:flex-start;justify-content:space-between;gap:10px;margin-bottom:6px}
 .bch h3{display:flex;align-items:center;gap:8px;margin:0;font-size:21px;font-weight:800;letter-spacing:-.02em}
 .bch button{display:flex;align-items:center;gap:8px;border:0;border-radius:14px;background:var(--tip);color:var(--tipf);font-weight:800;padding:11px 16px;min-height:44px;white-space:nowrap}
 .bch button.on{background:var(--y);color:var(--yink)}
