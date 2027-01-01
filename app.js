@@ -3,7 +3,7 @@ const API=(window.API_BASE||'').replace(/\/$/,'');
 const j=async u=>{const r=await fetch(API+u),d=await r.json();if(!r.ok)throw Error(d.error||r.status);return d};
 const store=(k,v)=>{try{if(v===undefined)return JSON.parse(localStorage.getItem(k));localStorage.setItem(k,JSON.stringify(v))}catch{}};
 const eta=s=>s==null?'—':s<60?'< 1 min':Math.round(s/60)+' min';
-const dly=s=>s==null?['—','']:(m=>[(s>=0?'+':'−')+m+' min',s>=120?'bad':s<=-120?'warn':'ok'])(Math.round(Math.abs(s)/60));
+const dly=s=>s==null?['—','']:(m=>[(s>=0?'+':'−')+m+' min',s>0&&m>=6?'bad':s>0&&m>=3?'warn':'ok'])(Math.round(Math.abs(s)/60));
 const norm=s=>String(parseInt(s,10)),pad=n=>String(n).padStart(2,'0');
 const fg=c=>{const n=parseInt(String(c).slice(1),16);return((n>>16)*299+(n>>8&255)*587+(n&255)*114)/1000>150?'#14181c':'#fff'};
 const cname=n=>String(n||'').replace(/^\[[^\]]*\]\s*/,'');
@@ -155,7 +155,7 @@ function showRoute(){const m=bdKey&&busMarks.get(bdKey),v=m&&m.v,id=v&&selId(v),
     let acc=300;for(let i=1;i<p.shape.length;i++){const a=p.shape[i-1],b=p.shape[i];acc+=map.distance(a,b);if(acc<600)continue;acc=0;
       const deg=Math.atan2(-(b[0]-a[0]),(b[1]-a[1])*Math.cos(a[0]*Math.PI/180))*180/Math.PI;
       L.marker(b,{interactive:false,keyboard:false,icon:L.divIcon({className:'',iconSize:[14,14],html:`<svg viewBox="0 0 14 14" width="14" height="14" style="transform:rotate(${deg}deg)"><path d="M4 2l6 5-6 5" fill="none" stroke="#111" stroke-width="4"/><path d="M4 2l6 5-6 5" fill="none" stroke="#fff" stroke-width="2"/></svg>`})}).addTo(G.shapes)}}
-  p.stops.forEach(s=>{const mk=L.circleMarker([s.lat,s.lon],{radius:6,weight:2.5,color:'#111',fillColor:'#fff',fillOpacity:1}).addTo(G.stops);
+  p.stops.forEach(s=>{const mk=L.circleMarker([s.lat,s.lon],{radius:6.5,weight:3.5,color:c,fillColor:'#fff',fillOpacity:1}).addTo(G.stops);
     mk.s=s;mk.st=!!d.sched;mk.bindPopup('',{maxWidth:Math.min(320,innerWidth-50),autoPanPaddingTopLeft:[20,110],autoPanPaddingBottomRight:[20,desk.matches?20:170]}).on('popupopen',()=>stopPopup(mk));stopMarks.push(mk)});
   labels()}
 // etiquetas: só as paragens visíveis e só com zoom alto (mais leve); nos outros casos aparecem ao passar o rato / tocar
@@ -168,7 +168,7 @@ function labels(){const z=map.getZoom();
     m.unbindTooltip().bindTooltip(esc(m.s.num)+' · '+esc(m.s.name),{permanent:perm,direction:'right',offset:[6,0],className:'stl'})})}
 map.on('moveend',labels);
 
-async function stopPopup(m){const s=m.s,h=`<div class="pop"><h3>${esc(s.num)} · ${esc(s.name)}</h3>`;m.setPopupContent(h+'A carregar…</div>');
+async function stopPopup(m){const s=m.s,h=`<div class="pop"><h3><span class="pn">${esc(s.num)}</span>${esc(s.name)}</h3>`;m.setPopupContent(h+'A carregar…</div>');
   try{const a=(await j('/api/stop?id='+encodeURIComponent(s.id)+(m.st?'&lines='+encodeURIComponent([...sel].join()):''))).slice(0,10);
     m.setPopupContent(h+(a.length?a.map(x=>{const[dt,c]=dly(x.delay);return`<div class="arr"><span class="badge" style="--c:${x.color};--f:${fg(x.color)}">${esc(x.short)}</span><span>${esc(x.headsign)}<br><span class="sub">programado ${esc(x.sched)}${x.live?` · <span class="${c}">${dt}</span>`:x.stat?' · só horário':' · sem GPS'}</span></span><b class="num">${x.live?(x.atStop?'na paragem':eta(x.eta)):esc(x.display)}</b></div>`}).join(''):'Sem passagens previstas nas próximas horas.')+'</div>')}
   catch(e){m.setPopupContent(h+esc(e.message)+'</div>')}}
@@ -247,7 +247,7 @@ const BUSI='<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="
 function bdStatus(v){if(v.sched)return'Posição estimada pelo horário';const d=v.delay;if(d==null)return'Em circulação';const m=Math.round(Math.abs(d)/60);return m<2?'Pontual':d>0?'Atrasado '+m+' min':'Adiantado '+m+' min'}
 function punctHtml(v){if(v.sched)return`<p class="sub">${esc(bdStatus(v))}</p>`;
   const s=bdStatus(v),late=s.startsWith('Atrasado'),p=bdPunct;
-  let h=`<p class="bst ${late?'bad':'ok'}">${s==='Pontual'?'A horas':late?s.replace('Atrasado ','Atrasado +'):esc(s)}</p>`;
+  let h=`<p class="bst ${dly(v.delay)[1]||'ok'}">${s==='Pontual'?'A horas':late?s.replace('Atrasado ','Atrasado +'):esc(s)}</p>`;
   if(!p)return h;const ok=p.n>=20,t=!ok?'Pontualidade: a recolher dados':p.pct>=70?'Normalmente pontual':p.median>0?'Normalmente '+p.median+' min atrasado':'Pontualidade irregular';
   h+=`<button type="button" class="why" data-a="why" aria-expanded="${bdWhy}">${t}${ok&&p.median>0?' · costuma +'+p.median+' min':''} ⓘ</button>`;
   if(bdWhy)h+=`<p class="sub">${ok?p.pct+'% à tabela (até 3 min de atraso) · ':''}${p.n} ${p.n===1?'viagem medida':'viagens medidas'} em 30 dias<br>${ok?'Média das viagens medidas nesta linha.':'São precisas pelo menos 20 para tirar conclusões.'}</p>`;
