@@ -57,6 +57,7 @@ async function vehicles(ids) {
   for (const l of ld) for (const p of l.patterns) { const s = p.stops; if (!s.length) continue;
     for (const st of many ? [s[s.length - 1]] : [s[s.length - 1], s[s.length >> 1]]) jobs.push({ l, p, st }); }
   const res = await pool(jobs, 8, async j => ({ j, rows: ((await api('getTempoRealParagem', { stop_id: j.st.id })) || {}).data || [] }));
+  for (let i = 0; i < res.length; i++) if (!res[i]) try { res[i] = { j: jobs[i], rows: ((await api('getTempoRealParagem', { stop_id: jobs[i].st.id })) || {}).data || [] }; } catch { MON.lost = (MON.lost || 0) + 1; }
   if (jobs.length && res.every(r => !r)) throw new Error('tempo real indisponível'); // API em baixo: a app usa o horário
   const found = new Map();
   for (const r of res) if (r) for (const x of r.rows) {
@@ -348,7 +349,7 @@ async function adminApi(req, u, env) {
   if (u.pathname === '/api/admin/collect') return J(await collect(env, +u.searchParams.get('g') || 0));
   await loadDb(env);
   if (u.pathname === '/api/admin/lines') return J(await linesBoard(+u.searchParams.get('from') || 0));
-  if (u.pathname === '/api/admin/monitor') return J(await monitor(m, !!env.STATE));
+  if (u.pathname === '/api/admin/monitor') return J({ ...(await monitor(m, !!env.STATE)), collect: { db: !!env.DB, auto: Date.now() - (MON.auto || 0) < 300000 } });
   if (u.pathname === '/api/admin/maintenance' && req.method === 'POST') { if (!env.STATE) return J({ error: 'Falta ligar o KV «STATE» ao projeto (sem ele o modo de manutenção não consegue funcionar).' }, 409); let b = {}; try { b = await req.json(); } catch {} const r = await setMaint(env, b.on === true); return J({ on: r.on, since: r.since, persist: !!env.STATE }); }
   return J({ error: 'not found' }, 404);
 }
@@ -372,21 +373,34 @@ async function loadDb(env) {
   dbAt = now;
 }
 const PUT_BUS = 'INSERT INTO bus VALUES (?1,?2,?3,?4) ON CONFLICT (line, vehicle) DO UPDATE SET seen=excluded.seen, data=excluded.data WHERE excluded.seen > bus.seen';
-// chamado pelo worker «recolha»: um grupo de 3 linhas por pedido
+const saved = {};
+async function flush(env) {
+  if (!env.DB) return 0;
+  const now = Date.now(), q = [], done = [];
+  const bus = [...mon].filter(([k, m]) => now - m.seen < 600000 && m.seen - (written[k] || 0) >= 45000), pend = Object.entries(HIST.pend);
+  if (!bus.length && !pend.length) return 0;
+  await initDb(env.DB);
+  const put = env.DB.prepare(PUT_BUS), trip = env.DB.prepare('INSERT INTO trips VALUES (?1,?2,?3,?4) ON CONFLICT (line, day, trip) DO UPDATE SET delay=excluded.delay WHERE delay <> excluded.delay');
+  for (const [k, m] of bus) { q.push(put.bind(nk(m.line), String(m.vehicle), m.seen, JSON.stringify(m))); done.push(() => { written[k] = m.seen; }); }
+  for (const [k, v] of pend) { const [day, l, t, d] = v;
+    if (saved[day + k] === d) { delete HIST.pend[k]; continue; }
+    q.push(trip.bind(l, day, t, d)); done.push(() => { saved[day + k] = d; if (HIST.pend[k] === v) delete HIST.pend[k]; }); }
+  if (q.length) await env.DB.batch(q);
+  done.forEach(f => f()); // só dá como gravado se a base de dados aceitou
+  return q.length;
+}
+// chamado pelo worker «recolha»: um grupo de 2 linhas por pedido (limite de pedidos do Cloudflare)
 async function collect(env, g) {
   if (!env.DB) throw new Error('Falta ligar a base de dados D1 «DB» ao projeto.');
   await loadDb(env);
-  const ids = ((await lines()) || []).map(x => x.line_short_name).filter(Boolean), groups = Math.ceil(ids.length / 3);
-  const part = ids.slice(g * 3, g * 3 + 3); if (part.length) await vehicles(part);
-  const now = Date.now(), put = env.DB.prepare(PUT_BUS), q = [];
-  for (const [k, m] of mon) if (now - m.seen < 60000 && m.seen !== written[k]) { q.push(put.bind(nk(m.line), String(m.vehicle), m.seen, JSON.stringify(m))); written[k] = m.seen; }
-  const trip = env.DB.prepare('INSERT INTO trips VALUES (?1,?2,?3,?4) ON CONFLICT (line, day, trip) DO UPDATE SET delay=excluded.delay WHERE delay <> excluded.delay');
-  for (const [day, l, t, d] of Object.values(HIST.pend)) q.push(trip.bind(l, day, t, d));
-  HIST.pend = {};
-  if (g === 0) { q.push(put.bind('_cron', '0', now, '{}'));
-    if (new Date().getUTCMinutes() < 2) q.push(env.DB.prepare('DELETE FROM trips WHERE day < ?1').bind(addDays(today(), -30))); }
-  if (q.length) await env.DB.batch(q);
-  return { groups, saved: q.length };
+  const ids = ((await lines()) || []).map(x => x.line_short_name).filter(Boolean), groups = Math.ceil(ids.length / 2);
+  const part = ids.slice(g * 2, g * 2 + 2); MON.lost = 0;
+  let err = null; if (part.length) try { await vehicles(part); } catch (e) { err = errTxt(e); console.log('recolha grupo ' + g + ': ' + err); }
+  if (MON.lost) console.log('recolha grupo ' + g + ': ' + MON.lost + ' paragens sem resposta');
+  const count = await flush(env), now = Date.now();
+  if (!err) await env.DB.prepare(PUT_BUS).bind('_cron', '0', now, '{}').run();
+  if (g === 0 && new Date().getUTCMinutes() < 2) await env.DB.prepare('DELETE FROM trips WHERE day < ?1').bind(addDays(today(), -30)).run();
+  return { groups, saved: count, error: err, lost: MON.lost };
 }
 async function punctDb(env, line) {
   if (env.DB) { await initDb(env.DB); const l = nk(line);
@@ -396,6 +410,13 @@ async function punctDb(env, line) {
 }
 
 export default {
+  async fetch(req, env, ctx) {
+    const res = await app.fetch(req, env);
+    ctx.waitUntil(flush(env).catch(e => console.log('gravação: ' + e.message)));
+    return res;
+  }
+};
+const app = {
   async fetch(req, env) {
     const u = new URL(req.url), q = Object.fromEntries(u.searchParams); ENV = env; ORIGIN = u.origin;
     T0 = T0 || Date.now();
